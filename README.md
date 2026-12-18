@@ -61,9 +61,9 @@ Download the release and install the files (as root):
 
 ```sh
 cd /tmp
-curl -L -o capemx.tar.gz https://github.com/kolixxx/capemx/archive/refs/tags/v0.1.1.tar.gz
+curl -L -o capemx.tar.gz https://github.com/kolixxx/capemx/archive/refs/tags/v0.1.2.tar.gz
 tar xzf capemx.tar.gz
-cd capemx-0.1.1
+cd capemx-0.1.2
 
 # the user Postfix runs the filter as (if it does not exist yet)
 id cuckoo >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin cuckoo
@@ -196,9 +196,9 @@ If CAPE is unreachable, the mail's files are not analysed (there is no retry), a
 
 ## Test status
 
-Tested on a bench with real MIME parsing (MIME-tools) and a server imitating the CAPE API. A mail with an `.exe` attachment and a ZIP archive was processed: three files were sent with the `Token` header and the `package`/`route` fields, and archive members could not overwrite the filter's own files. The mail was delivered unchanged and the work directory was deleted. When `sendmail` fails, the mail stays in the Postfix queue (exit code 75). The first installation of v0.1.0 on a real Postfix found a bug: a config comment contained `--`, the XML did not load, the script died and Postfix returned mail to the senders. In v0.1.1 the comment is fixed, and any config or script error now leaves the mail in the Postfix queue (exit code 75) instead of bouncing it. The full cycle with real Postfix and CAPE is **not confirmed yet**: check it with step 6.
+Tested on a bench with real MIME parsing (MIME-tools) and a server imitating the CAPE API. A mail with an `.exe` attachment and a ZIP archive was processed: three files were sent with the `Token` header and the `package`/`route` fields, and archive members could not overwrite the filter's own files. The mail was delivered unchanged and the work directory was deleted. When `sendmail` fails, the mail stays in the Postfix queue (exit code 75). The first installation of v0.1.0 on a real Postfix found a bug: a config comment contained `--`, the XML did not load, the script died and Postfix returned mail to the senders. In v0.1.1 the comment is fixed, and any config or script error now leaves the mail in the Postfix queue (exit code 75) instead of bouncing it. In v0.1.2 the filter never bounces mail anywhere and unpacks ZIP files typed `application/x-zip-compressed` (as Gmail and Windows label them). After that, on a real server (Ubuntu 24.04, Postfix 3.8) a mail from Gmail with a ZIP attachment passed through the filter and the file reached CAPE as a task.
 
-**Upgrading from v0.1.0:** replace `cuckoomx.pl` and remove the comment line with `--no-sync` (or the ` --no-sync` option in it) from your `cuckoomx.conf`.
+**Upgrading from v0.1.0 or v0.1.1:** replace `cuckoomx.pl`. If you came from v0.1.0, also remove the comment line with `--no-sync` (or the ` --no-sync` option in it) from your `cuckoomx.conf`.
 
 ## License
 

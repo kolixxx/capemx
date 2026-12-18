@@ -56,7 +56,7 @@ use warnings;
 # Postfix must receive one of the following code in case
 # of problems. We do NOT use die() here!
 use constant EX_TEMPFAIL	=> 75;  # Mail sent to the deferred queue (retry)
-use constant EX_UNAVAILABLE	=> 69;	# Mail bounced to the sender (undeliverable)
+# EX_UNAVAILABLE (69) would bounce the mail to its sender: this filter never uses it.
 
 # Any die() outside an eval (a broken config, a library error) must defer the
 # mail, never bounce it: Postfix treats exit status 255 as a permanent failure
@@ -276,7 +276,7 @@ sub processMIMEParts
 			# Ignore our trusted MIME-types
 			if (!grep {$_ eq $type} @ignoreMimes) {
 				# Uncompress ZIP archives
-				if ($type eq "application/zip" && $processZip) { 
+				if ($type =~ m{^application/(zip|x-zip|x-zip-compressed)$}i && $processZip) { 
 					my $ae = Archive::Extract->new( archive => $bh->{MB_Path});
 					# Each archive gets its own directory (see $partsDir above).
 					my $zipDir = File::Temp::tempdir("zip-XXXXXX", DIR => $outputDir);
@@ -317,8 +317,8 @@ sub processURLs {
 	syslogOutput("DEBUG: processURLs($content)");
 	my $buffer = "";
 	if (! open(IN, "<$content")) {
-		syslogOutput("processURLs: Cannot read $content: $!");
-		exit EX_UNAVAILABLE;
+		syslogOutput("processURLs: Cannot read $content: $!, URLs skipped");
+		return;
 	}
 	while(<IN>) { $buffer = $buffer . $_; }
 	close(IN);
@@ -475,16 +475,18 @@ sub submitURL {
 sub deliverMail {
 	# Read saved arguments
 	if (! open(IN, "<$outputDir/args.tmp")) {
-		syslogOutput("deliverMail: Cannot read $outputDir/args.tmp: $!");
-		exit EX_UNAVAILABLE;
+		syslogOutput("deliverMail: Cannot read $outputDir/args.tmp: $!, mail deferred");
+		cleanup();
+		exit EX_TEMPFAIL;
 	}
 	my $sendmailArgs = <IN>;
 	close(IN);
 	
 	# Read mail content
 	if (! open(IN, "<$outputDir/content.tmp")) {
-		syslogOutput("deliverMail: Cannot read $outputDir/content.tmp: $!");
-		exit EX_UNAVAILABLE;
+		syslogOutput("deliverMail: Cannot read $outputDir/content.tmp: $!, mail deferred");
+		cleanup();
+		exit EX_TEMPFAIL;
 	}
 	
 	# Spawn a sendmail process. List form, no shell: addresses come from remote

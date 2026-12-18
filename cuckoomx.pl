@@ -1,8 +1,7 @@
 #!/usr/bin/perl
 # CuckooMX.pl
 # Content-filter for the Postfix MTA which submit attached documents to a
-# CAPE Sandbox (CAPEv2, default) or Cuckoo 2.x instance for automatic analysis
-# through its REST API.
+# CAPE Sandbox (CAPEv2) instance for automatic analysis through its REST API.
 #
 # Copyright (C) 2012 Xavier Mertens <xavier(at)rootshell(dot)be>
 #
@@ -66,13 +65,12 @@ my $syslogProgram	= "cuckoomx";
 my $configFile		= "/data/cuckoo/conf/cuckoomx.conf";
 my $sendmailPath	= "/usr/sbin/sendmail";
 my $syslogFacility	= "mail";
-my $apiFlavor		= "cape";	# cape | cuckoo
 my $cuckooApiUrl	= "http://127.0.0.1:8000/apiv2";
 my $cuckooApiToken	= "";
 my $cuckooVM		= "";		# empty = the sandbox picks any machine
 my $taskRoute		= "inetsim";	# empty = sandbox default route (routing.conf)
 my $taskOptions		= "";
-my $outputDir		= "/data/cuckoo/quarantine"; # Temporary directory based on our PID
+my $outputDir		= "/data/cuckoo/quarantine"; # Work directory, a subdirectory per mail (PID)
 my $notifyEmail		= "xavier\@example.com";
 my $processZip		= 1;
 my $processRar		= 1;
@@ -118,15 +116,28 @@ foreach my $arg (@ARGV) {
 }
 close(OUT);
 
-# Extract MIME types from the message
+# Extract MIME types from the message. Parts go to their own subdirectory so that
+# attachment or archive member names can never overwrite content.tmp / args.tmp.
+my $partsDir = "$outputDir/parts";
+if (! -d $partsDir && !make_path($partsDir, { mode => 0700 })) {
+	syslogOutput("mkdir($partsDir) failed: $!");
+	exit EX_TEMPFAIL;
+}
 my $parser = new MIME::Parser;
-$parser->output_dir($outputDir);
-my $entity = $parser->parse_open("$outputDir/content.tmp");
+$parser->output_dir($partsDir);
+my $entity = eval { $parser->parse_open("$outputDir/content.tmp") };
+if (!$entity) {
+	# Unparsable message: deliver it untouched rather than bounce or defer it.
+	syslogOutput("Cannot parse the message, delivering it without analysis: " . ($@ || "unknown error"));
+	deliverMail();
+	cleanup();
+	exit 0;
+}
 
 # Extract sender and recipient(s)
 my $headers = $entity->head;
-my $from = $headers->get('From');
-my $subject = $headers->get('Subject');
+my $from = $headers->get('From') // "";
+my $subject = $headers->get('Subject') // "";
 chomp($from);
 chomp($subject);
 
@@ -141,18 +152,17 @@ processMIMEParts($entity);
 if (! @suspiciousFiles && ! @suspiciousURLs) {
 	# No MIME data extracted, send the (safe) mail immediately
 	deliverMail();
-	# We can safely remove the mail from the quarantine
-	remove_tree($outputDir) or syslogOutput("Cannot delete \"$outputDir\": $!");
+	cleanup();
 	exit 0;
 } 
 else {
-	# Submit suspicious files to Cuckoo
+	# Submit suspicious files to CAPE
 	syslogOutput("Files to process: " . @suspiciousFiles);
 	for my $f (@suspiciousFiles) {
 		submitFile($f);
 	}
 
-	# Submit suspicious URLs to Cuckoo (optional)
+	# Submit suspicious URLs to CAPE (optional)
 	if ($processUrl) {
 		syslogOutput("URLs to process: " . @suspiciousURLs);	
 		foreach my $u (@suspiciousURLs) {
@@ -160,11 +170,19 @@ else {
 		}
 	}
 
-	# Now, mail is always delivered
-	# Todo: Quarantine system + notify admin
+	# Now, mail is always delivered; the files are already uploaded to CAPE.
 	deliverMail();
+	cleanup();
 }
 exit 0;
+
+#
+# cleanup - remove this mail's work directory
+#
+sub cleanup {
+	remove_tree($outputDir, { error => \my $err });
+	syslogOutput("Cannot delete \"$outputDir\"") if $err && @$err;
+}
 
 #
 # getPackage	Use File::LibMagic to guess the file type
@@ -172,18 +190,16 @@ exit 0;
 #
 # Input:	$f - Path of file to analyze
 # Output:	undef  - do not analyze (e.g. a diff/patch attachment)
-#		""     - let the sandbox choose the package itself (CAPE only)
+#		""     - let CAPE choose the package itself
 #		"name" - analysis package name
 #
-# With CAPE an empty package is the safest answer for unknown types: CAPE
-# inspects the file itself. Legacy Cuckoo 2.x always needs a package, so
-# unknown types fall back to "exe" there (old behaviour).
+# An empty package is the safest answer for unknown types: CAPE inspects the
+# file itself.
 #
 sub getPackage {
 	my $f = shift || return undef;
 	my $flm = File::LibMagic->new();
 	my $b = $flm->describe_filename("$f");
-	my $unknown = ($apiFlavor eq "cuckoo") ? "exe" : "";
 	if ( $b =~ /Microsoft [Office ]*PowerPoint/i ) {
 		return("ppt");
 	}
@@ -199,12 +215,12 @@ sub getPackage {
 		return("pdf");
 	}
 	elsif ( $b =~ /HTML document/i) {
-		# CAPE: no forced browser package (the guest may have no Firefox).
-		return(($apiFlavor eq "cuckoo") ? "firefox" : "");
+		# No forced browser package (the guest may have no Firefox).
+		return("");
 	}
 	elsif ( $b =~ /PHP script/i) {
-		# CAPE has no "php" package; Cuckoo 2.x had one.
-		return(($apiFlavor eq "cuckoo") ? "php" : "");
+		# CAPE has no "php" package.
+		return("");
 	}
 	elsif ( $b =~ /diff output/i) {
 		return(undef);
@@ -216,7 +232,7 @@ sub getPackage {
 		return("exe");
 	}
 	else {
-		return($unknown);
+		return("");
 	}
 }
 
@@ -246,7 +262,9 @@ sub processMIMEParts
 				# Uncompress ZIP archives
 				if ($type eq "application/zip" && $processZip) { 
 					my $ae = Archive::Extract->new( archive => $bh->{MB_Path});
-					my $zip = $ae->extract(to => $outputDir);
+					# Each archive gets its own directory (see $partsDir above).
+					my $zipDir = File::Temp::tempdir("zip-XXXXXX", DIR => $outputDir);
+					my $zip = $ae->extract(to => $zipDir);
 					if (!$zip) {
 						# Encrypted or broken archive: send it as is (CAPE unpacks archives
 						# itself) instead of deferring the mail over and over.
@@ -256,7 +274,7 @@ sub processMIMEParts
 					else {
 						# files() is an array ref; skip directory entries.
 						foreach my $f (@{$ae->files}) {
-							push(@suspiciousFiles, $outputDir . "/" . $f) if -f $outputDir . "/" . $f;
+							push(@suspiciousFiles, $zipDir . "/" . $f) if -f $zipDir . "/" . $f && ! -l $zipDir . "/" . $f;
 						}
 					}
 				}
@@ -328,7 +346,7 @@ sub apiEndpoint {
 	my $base = $cuckooApiUrl;
 	$base =~ s/\/+$//;
 	# CAPE (Django) wants a trailing slash; a redirect would drop the POST body.
-	return $base . "/" . $endpoint . (($apiFlavor eq "cuckoo") ? "" : "/");
+	return $base . "/" . $endpoint . "/";
 }
 
 #
@@ -343,7 +361,7 @@ sub postTask {
 	my (@opts, @taskFields);
 	foreach my $kv (split /\s*,\s*/, $taskOptions) {
 		next if $kv eq "";
-		if ($apiFlavor ne "cuckoo" && $kv =~ /^(timeout|enforce_timeout|priority)\s*=\s*(\S+)$/i) {
+		if ($kv =~ /^(timeout|enforce_timeout|priority)\s*=\s*(\S+)$/i) {
 			push @taskFields, (lc($1) => $2);
 		} else {
 			push @opts, $kv;
@@ -357,18 +375,15 @@ sub postTask {
 	my $ua = LWP::UserAgent->new(timeout => 120);
 	my $request = POST $api, Content_Type => 'form-data', Content => $form;
 
-	# CAPE: "Authorization: Token <key>"; legacy Cuckoo 2.x API: "Bearer <token>".
-	if ($cuckooApiToken ne "") {
-		my $scheme = ($apiFlavor eq "cuckoo") ? "Bearer" : "Token";
-		$request->header('Authorization' => "$scheme $cuckooApiToken");
-	}
+	# CAPE token authentication: "Authorization: Token <key>".
+	$request->header('Authorization' => "Token $cuckooApiToken") if $cuckooApiToken ne "";
 
 	my $response = $ua->request($request);
 
 	if (!$response->is_success) {
 		my $error_detail = $response->status_line;
 		if ($response->code == 401 || $response->code == 403) {
-			$error_detail .= " (Authentication failed - check api-token; CAPE needs token_auth_enabled = yes in api.conf)";
+			$error_detail .= " (Authentication failed - check api-token: it must be the token of the CAPE API user, see README)";
 		} elsif ($response->code == 404) {
 			$error_detail .= " (API endpoint not found - check api-url; CAPE expects http://HOST:8000/apiv2)";
 		} elsif ($response->code =~ /^30\d$/) {
@@ -417,7 +432,7 @@ sub submitFile {
 
 	my $api = apiEndpoint("tasks/create/file");
 	syslogOutput("Submitting file \"$file\" (MD5: $md5Digest, package: " . ($package ne "" ? $package : "auto") .
-		", route: " . ($taskRoute ne "" ? $taskRoute : "sandbox-default") . ", flavor: $apiFlavor) to $api");
+		", route: " . ($taskRoute ne "" ? $taskRoute : "sandbox-default") . ") to $api");
 
 	my @form = ( file => [ $file ] );
 	push @form, (package => $package) if $package ne "";
@@ -432,7 +447,7 @@ sub submitURL {
 
 	my $api = apiEndpoint("tasks/create/url");
 	syslogOutput("Submitting URL \"$url\" (route: " . ($taskRoute ne "" ? $taskRoute : "sandbox-default") .
-		", flavor: $apiFlavor) to $api");
+		") to $api");
 
 	my @form = ( url => "$url" );
 	postTask("URL \"$url\"", $api, \@form);
@@ -452,7 +467,7 @@ sub deliverMail {
 	
 	# Read mail content
 	if (! open(IN, "<$outputDir/content.tmp")) {
-		syslogOutput("deliverMail: Cannot read $outputDir/content.txt: $!");
+		syslogOutput("deliverMail: Cannot read $outputDir/content.tmp: $!");
 		exit EX_UNAVAILABLE;
 	}
 	
@@ -467,7 +482,13 @@ sub deliverMail {
 		print SENDMAIL $_;
 	}
 	close(IN);
-	close(SENDMAIL);
+	# close() waits for sendmail. If it failed, ask Postfix to retry later
+	# instead of reporting success and losing the mail.
+	if (!close(SENDMAIL)) {
+		syslogOutput("deliverMail: $sendmailPath failed (" . ($! ? $! : "exit status " . ($? >> 8)) . "), mail deferred");
+		cleanup();
+		exit EX_TEMPFAIL;
+	}
 }
 
 #
@@ -504,9 +525,6 @@ sub readConfigFile {
 	# Cuckoo Parameters
 	$nodes = $xml->find('/cuckoomx/cuckoo');
 	foreach my $node ($nodes->get_nodelist) {
-		$buff		= lc($node->find('api-flavor')->string_value);
-		$buff		=~ s/\s+//g;
-		$apiFlavor	= $buff if ($buff eq "cape" || $buff eq "cuckoo");
 		$cuckooApiUrl	= $node->find('api-url')->string_value || $cuckooApiUrl;
 		$cuckooApiToken	= $node->find('api-token')->string_value || $cuckooApiToken;
 		$cuckooApiToken	= "" if ($cuckooApiToken =~ /^YOUR_API_TOKEN_HERE$/);

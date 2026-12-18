@@ -64,7 +64,7 @@ sudo apt install libwww-perl libmime-tools-perl libfile-libmagic-perl \
            -o content_filter=cuckoomx
 
    cuckoomx  unix  -       n       n       -       -       pipe
-           user=cuckoo argv=/data/cuckoo/cuckoomx.pl -f ${sender} ${recipient}
+           user=cuckoo argv=/data/cuckoo/cuckoomx.pl -f ${sender} -- ${recipient}
    ```
 
    The `cuckoo` user needs write access to the quarantine directory (`<outputdir>`) and read access to the config.

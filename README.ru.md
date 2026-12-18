@@ -62,7 +62,7 @@ sudo apt install libwww-perl libmime-tools-perl libfile-libmagic-perl \
            -o content_filter=cuckoomx
 
    cuckoomx  unix  -       n       n       -       -       pipe
-           user=cuckoo argv=/data/cuckoo/cuckoomx.pl -f ${sender} ${recipient}
+           user=cuckoo argv=/data/cuckoo/cuckoomx.pl -f ${sender} -- ${recipient}
    ```
 
    Пользователь `cuckoo` должен иметь право писать в каталог карантина (`<outputdir>`) и читать конфиг.

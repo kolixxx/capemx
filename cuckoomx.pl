@@ -199,7 +199,8 @@ sub getPackage {
 		return("pdf");
 	}
 	elsif ( $b =~ /HTML document/i) {
-		return("firefox");
+		# CAPE: no forced browser package (the guest may have no Firefox).
+		return(($apiFlavor eq "cuckoo") ? "firefox" : "");
 	}
 	elsif ( $b =~ /PHP script/i) {
 		# CAPE has no "php" package; Cuckoo 2.x had one.
@@ -247,11 +248,16 @@ sub processMIMEParts
 					my $ae = Archive::Extract->new( archive => $bh->{MB_Path});
 					my $zip = $ae->extract(to => $outputDir);
 					if (!$zip) {
-						syslogOutput("Cannot extract files from \"" . $bh->{MB_Path} . "\": $!");
-						exit EX_TEMPFAIL; 
+						# Encrypted or broken archive: send it as is (CAPE unpacks archives
+						# itself) instead of deferring the mail over and over.
+						syslogOutput("Cannot extract files from \"" . $bh->{MB_Path} . "\", submitting the archive itself: " . $ae->error);
+						push(@suspiciousFiles, $bh->{MB_Path});
 					}
-					foreach my $f ($ae->files) {
-						push(@suspiciousFiles, $outputDir . "/" . $f->[0]);
+					else {
+						# files() is an array ref; skip directory entries.
+						foreach my $f (@{$ae->files}) {
+							push(@suspiciousFiles, $outputDir . "/" . $f) if -f $outputDir . "/" . $f;
+						}
 					}
 				}
 				# *** TODO ***
@@ -296,7 +302,7 @@ sub processURLs {
 							($u =~ /$iu/i) && $matchExclude++;
 						}
 						if (!$matchExclude && 
-						    !(grep /$u/, @suspiciousURLs)) {
+						    !(grep { $_ eq $u } @suspiciousURLs)) {
 							# URLs not excluded and not already found -> save it
 							push(@suspiciousURLs, $u);
 						}
@@ -332,10 +338,21 @@ sub apiEndpoint {
 sub postTask {
 	my ($what, $api, $form) = @_;
 
-	# Parameters shared by file and URL submissions (empty values are not sent)
+	# Parameters shared by file and URL submissions (empty values are not sent).
+	# CAPE takes timeout, enforce_timeout and priority as task fields, not inside "options".
+	my (@opts, @taskFields);
+	foreach my $kv (split /\s*,\s*/, $taskOptions) {
+		next if $kv eq "";
+		if ($apiFlavor ne "cuckoo" && $kv =~ /^(timeout|enforce_timeout|priority)\s*=\s*(\S+)$/i) {
+			push @taskFields, (lc($1) => $2);
+		} else {
+			push @opts, $kv;
+		}
+	}
 	push @$form, (machine => $cuckooVM)   if $cuckooVM ne "";
 	push @$form, (route   => $taskRoute)  if $taskRoute ne "";
-	push @$form, (options => $taskOptions) if $taskOptions ne "";
+	push @$form, (options => join(",", @opts)) if @opts;
+	push @$form, @taskFields;
 
 	my $ua = LWP::UserAgent->new(timeout => 120);
 	my $request = POST $api, Content_Type => 'form-data', Content => $form;
@@ -439,9 +456,10 @@ sub deliverMail {
 		exit EX_UNAVAILABLE;
 	}
 	
-	# Spawn a sendmail process
+	# Spawn a sendmail process. List form, no shell: addresses come from remote
+	# senders and may contain ; $ ` and the like, which must never be interpreted.
 	syslogOutput("Spawn=$sendmailPath -G -i $sendmailArgs");
-	if (! open(SENDMAIL, "|$sendmailPath -G -i $sendmailArgs")) {
+	if (! open(SENDMAIL, "|-", $sendmailPath, "-G", "-i", @ARGV)) {
 		syslogOutput("deliverMail: Cannot spawn: $sendmailPath $sendmailArgs: $!");
 		exit EX_TEMPFAIL;
 	}
@@ -473,12 +491,13 @@ sub readConfigFile {
 	# Core Parameters
 	my $nodes = $xml->find('/cuckoomx/core');
 	foreach my $node ($nodes->get_nodelist) {
+		# "yes" or "1" turns an option on, anything else turns it off.
 		$buff		= $node->find('process-zip')->string_value;
-		(lc($buff) eq "yes" || $buff eq "1") && $processZip++;
+		$processZip	= (lc($buff) eq "yes" || $buff eq "1") ? 1 : 0;
 		$buff           = $node->find('process-rar')->string_value;
-		(lc($buff) eq "yes" || $buff eq "1") && $processRar++;
+		$processRar	= (lc($buff) eq "yes" || $buff eq "1") ? 1 : 0;
 		$buff           = $node->find('process-url')->string_value;
-		(lc($buff) eq "yes" || $buff eq "1") && $processUrl++;
+		$processUrl	= (lc($buff) eq "yes" || $buff eq "1") ? 1 : 0;
 		$outputDir	= $node->find('outputdir')->string_value;
 	}
 

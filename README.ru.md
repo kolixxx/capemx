@@ -61,9 +61,9 @@ perl -MLWP::UserAgent -MMIME::Parser -MFile::LibMagic -MArchive::Extract -MURI::
 
 ```sh
 cd /tmp
-curl -L -o capemx.tar.gz https://github.com/kolixxx/capemx/archive/refs/tags/v0.1.0.tar.gz
+curl -L -o capemx.tar.gz https://github.com/kolixxx/capemx/archive/refs/tags/v0.1.1.tar.gz
 tar xzf capemx.tar.gz
-cd capemx-0.1.0
+cd capemx-0.1.1
 
 # пользователь, от которого Postfix запускает фильтр (если его ещё нет)
 id cuckoo >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin cuckoo
@@ -90,6 +90,8 @@ install -m 644 test_cape_api.pl /data/cuckoo/test_cape_api.pl
 <route>inetsim</route>
 <options></options>
 ```
+
+Внутри комментариев XML (`<!-- … -->`) не может быть двух дефисов подряд, поэтому не вставляйте туда команды с ключами вида `--no-sync`: конфиг перестанет читаться.
 
 В секции `<logging>` замените адрес в `<notify>` на свой (сейчас скрипт его не использует).
 
@@ -175,7 +177,8 @@ journalctl -t cuckoomx -f        # или: grep cuckoomx /var/log/mail.log
 | `404 Not Found` | неверный адрес: нужен `…:8000/apiv2` |
 | `redirected` | в `<api-url>` `http` вместо `https` или другой хост; POST при перенаправлении теряется |
 | `Sandbox API rejected …` | CAPE отклонил задачу, причина в тексте: нет такой ВМ или маршрута, отправка выключена в `api.conf` |
-| `Cannot load configuration` | нет конфига или у пользователя `cuckoo` нет прав на чтение |
+| `Cannot load configuration … mail deferred` | нет конфига, у пользователя фильтра нет прав на чтение или ошибка в XML. Письма ждут в очереди Postfix, пока конфиг не исправят. Проверка XML: `perl -MXML::Parser -e 'XML::Parser->new->parsefile(shift); print "xml ok\n"' /data/cuckoo/conf/cuckoomx.conf` |
+| `Fatal error, mail deferred` | непредвиденная ошибка скрипта; письмо осталось в очереди Postfix, причина в тексте строки |
 | `mail deferred` | `sendmail` вернул ошибку; Postfix повторит доставку позже |
 
 Если CAPE недоступен, файлы письма в анализ не попадут (повторной отправки нет), а само письмо доставляется как обычно.
@@ -193,7 +196,9 @@ journalctl -t cuckoomx -f        # или: grep cuckoomx /var/log/mail.log
 
 ## Статус проверки
 
-Проверено на тестовом стенде с настоящим разбором MIME (MIME-tools) и сервером, имитирующим API CAPE. Письмо с вложением `.exe` и архивом ZIP обработано: три файла ушли с заголовком `Token` и полями `package`/`route`, файлы из архива не смогли перезаписать служебные файлы фильтра. Письмо доставлено без изменений, рабочий каталог удалён. При ошибке `sendmail` письмо остаётся в очереди Postfix (код 75). С настоящими Postfix и CAPE полный цикл **ещё не прогонялся**: это нужно проверить при первой установке (шаг 6).
+Проверено на тестовом стенде с настоящим разбором MIME (MIME-tools) и сервером, имитирующим API CAPE. Письмо с вложением `.exe` и архивом ZIP обработано: три файла ушли с заголовком `Token` и полями `package`/`route`, файлы из архива не смогли перезаписать служебные файлы фильтра. Письмо доставлено без изменений, рабочий каталог удалён. При ошибке `sendmail` письмо остаётся в очереди Postfix (код 75). Первая установка v0.1.0 на настоящий Postfix выявила ошибку: в комментарии конфига стояло `--`, XML не читался, скрипт падал, и Postfix возвращал письма отправителям. В v0.1.1 комментарий исправлен, а любая ошибка конфига или скрипта теперь оставляет письмо в очереди Postfix (код 75), а не отклоняет его. Полный цикл с настоящими Postfix и CAPE **ещё не подтверждён**: проверьте его по шагу 6.
+
+**Обновление с v0.1.0:** замените `cuckoomx.pl` и удалите из своего `cuckoomx.conf` строку комментария с `--no-sync` (или ключ ` --no-sync` в ней).
 
 ## Лицензия
 

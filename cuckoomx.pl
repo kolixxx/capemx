@@ -58,6 +58,19 @@ use warnings;
 use constant EX_TEMPFAIL	=> 75;  # Mail sent to the deferred queue (retry)
 use constant EX_UNAVAILABLE	=> 69;	# Mail bounced to the sender (undeliverable)
 
+# Any die() outside an eval (a broken config, a library error) must defer the
+# mail, never bounce it: Postfix treats exit status 255 as a permanent failure
+# and returns the mail to the sender.
+my $workDirReady = 0;
+$SIG{__DIE__} = sub {
+	return if $^S;			# inside an eval: the caller handles it
+	my $msg = shift;
+	$msg =~ s/\s+/ /g;
+	syslogOutput("Fatal error, mail deferred: $msg");
+	cleanup() if $workDirReady;
+	exit EX_TEMPFAIL;
+};
+
 # ----------------------------------------------------------
 # Default Configuration (to be configured via cuckoomx.conf)
 # ----------------------------------------------------------
@@ -84,8 +97,10 @@ my @ignoreMimes;
 my @ignoreURLs;
 
 # Read running parameters
-if (!readConfigFile($configFile)) {
-	syslogOutput("Cannot load configuration from $configFile");
+if (!eval { readConfigFile($configFile) }) {
+	my $err = $@ || "";
+	$err =~ s/\s+/ /g;
+	syslogOutput("Cannot load configuration from $configFile, mail deferred: $err");
 	exit EX_TEMPFAIL;
 }
 
@@ -95,6 +110,7 @@ if (! -d $outputDir && !make_path("$outputDir", { mode => 0700 })) {
 	syslogOutput("mkdir($outputDir) failed: $!");
 	exit EX_TEMPFAIL;
 }
+$workDirReady = 1;
 
 # Save the mail from STDIN
 if (!open(OUT, ">$outputDir/content.tmp")) {

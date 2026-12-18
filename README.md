@@ -61,9 +61,9 @@ Download the release and install the files (as root):
 
 ```sh
 cd /tmp
-curl -L -o capemx.tar.gz https://github.com/kolixxx/capemx/archive/refs/tags/v0.1.0.tar.gz
+curl -L -o capemx.tar.gz https://github.com/kolixxx/capemx/archive/refs/tags/v0.1.1.tar.gz
 tar xzf capemx.tar.gz
-cd capemx-0.1.0
+cd capemx-0.1.1
 
 # the user Postfix runs the filter as (if it does not exist yet)
 id cuckoo >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin cuckoo
@@ -90,6 +90,8 @@ In `/data/cuckoo/conf/cuckoomx.conf`, section `<cuckoo>`:
 <route>inetsim</route>
 <options></options>
 ```
+
+XML comments (`<!-- … -->`) cannot contain two hyphens in a row, so do not paste commands with options such as `--no-sync` into them: the config would stop loading.
 
 In the `<logging>` section put your own address in `<notify>` (the script does not use it yet).
 
@@ -175,7 +177,8 @@ Office documents and PDFs are worth analysing only if the CAPE guest VM has Offi
 | `404 Not Found` | wrong address: it must be `…:8000/apiv2` |
 | `redirected` | `<api-url>` has `http` instead of `https`, or another host; a POST is lost on a redirect |
 | `Sandbox API rejected …` | CAPE refused the task, the reason is in the text: no such VM or route, submission disabled in `api.conf` |
-| `Cannot load configuration` | the config is missing or the `cuckoo` user cannot read it |
+| `Cannot load configuration … mail deferred` | the config is missing, the filter user cannot read it, or the XML is broken. Mail waits in the Postfix queue until the config is fixed. XML check: `perl -MXML::Parser -e 'XML::Parser->new->parsefile(shift); print "xml ok\n"' /data/cuckoo/conf/cuckoomx.conf` |
+| `Fatal error, mail deferred` | an unexpected script error; the mail stays in the Postfix queue, the reason is in the log line |
 | `mail deferred` | `sendmail` returned an error; Postfix retries the delivery later |
 
 If CAPE is unreachable, the mail's files are not analysed (there is no retry), and the mail itself is delivered as usual.
@@ -193,7 +196,9 @@ If CAPE is unreachable, the mail's files are not analysed (there is no retry), a
 
 ## Test status
 
-Tested on a bench with real MIME parsing (MIME-tools) and a server imitating the CAPE API. A mail with an `.exe` attachment and a ZIP archive was processed: three files were sent with the `Token` header and the `package`/`route` fields, and archive members could not overwrite the filter's own files. The mail was delivered unchanged and the work directory was deleted. When `sendmail` fails, the mail stays in the Postfix queue (exit code 75). The full cycle with real Postfix and CAPE has **not been run yet**: check it on the first installation (step 6).
+Tested on a bench with real MIME parsing (MIME-tools) and a server imitating the CAPE API. A mail with an `.exe` attachment and a ZIP archive was processed: three files were sent with the `Token` header and the `package`/`route` fields, and archive members could not overwrite the filter's own files. The mail was delivered unchanged and the work directory was deleted. When `sendmail` fails, the mail stays in the Postfix queue (exit code 75). The first installation of v0.1.0 on a real Postfix found a bug: a config comment contained `--`, the XML did not load, the script died and Postfix returned mail to the senders. In v0.1.1 the comment is fixed, and any config or script error now leaves the mail in the Postfix queue (exit code 75) instead of bouncing it. The full cycle with real Postfix and CAPE is **not confirmed yet**: check it with step 6.
+
+**Upgrading from v0.1.0:** replace `cuckoomx.pl` and remove the comment line with `--no-sync` (or the ` --no-sync` option in it) from your `cuckoomx.conf`.
 
 ## License
 
